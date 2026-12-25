@@ -1,0 +1,142 @@
+# gouveatech/profiler
+
+Local-only profiler for PHP applications built with the GouveaTech Framework.
+
+It records the boot and request time, the matched route and the route table, container statistics, SQL statements
+with their timing, dispatched events and session key names. Repeated statements are grouped, which shows N+1
+patterns. Each request is saved as a redacted profile and shown on plain HTML pages that need no JavaScript.
+
+The profiler only runs when `APP_ENV` is exactly `local` **and** the client address is allowed. In every other case
+it records nothing, writes nothing, adds no header or toolbar, and its pages behave as if they did not exist.
+
+> Status: P1 candidate for 0.1.0. Not yet tagged or published on Packagist.
+
+## Requirements
+
+- PHP `>=8.1 <8.6` with `ext-json`.
+- `gouveatech/core ^0.1.0`, `gouveatech/http ^0.1.0` and `gouveatech/logging ^0.1.0`, plus the PSR-7, PSR-15 and
+  PSR-17 interfaces.
+- Optional: `ext-pdo` with `gouveatech/datalayer` (SQL) and `gouveatech/events` (events).
+
+No Node.js, React or other front-end build is involved.
+
+## Installation
+
+```bash
+composer require --dev gouveatech/profiler
+```
+
+Install it as a development dependency. Even if it reaches production, the environment gate keeps it disabled.
+
+## Usage
+
+Configure the profiler once, then give the configured instance to every integration:
+
+```php
+use GouveaTech\Core\Environment\Environment;
+use GouveaTech\DataLayer\Connection;
+use GouveaTech\DataLayer\ConnectionConfig;
+use GouveaTech\Events\InstrumentedEventDispatcher;
+use GouveaTech\Profiler\Http\ProfilerEndpoint;
+use GouveaTech\Profiler\Http\ProfilerMiddleware;
+use GouveaTech\Profiler\Http\RouteInfoMiddleware;
+use GouveaTech\Profiler\Integration\Events\EventsInstrumentation;
+use GouveaTech\Profiler\Integration\Pdo\PdoProfiling;
+use GouveaTech\Profiler\Profiler;
+use GouveaTech\Profiler\ProfilerConfig;
+use GouveaTech\Profiler\Session\SessionInspector;
+
+$profiler = Profiler::fromEnvironment(
+    Environment::fromProcess(),
+    new ProfilerConfig(__DIR__ . '/var/profiler'),   // absolute directory for the redacted profiles
+)
+    ->withContainer($container)                     // gouveatech/core Container
+    ->withRouter($router)                           // gouveatech/http Router
+    ->withSession(SessionInspector::native());      // key names only
+
+// SQL: pass the options to the DataLayer connection (empty array when disabled).
+$connection = Connection::connect(ConnectionConfig::mysql(/* ... */, options: PdoProfiling::options($profiler)));
+
+// Events: wrap the dispatcher.
+$events = new InstrumentedEventDispatcher($dispatcher, new EventsInstrumentation($profiler));
+
+// Matched route: add the middleware to a router group.
+$router->group('', $routes, [new RouteInfoMiddleware($profiler)]);
+
+// HTTP pipeline: the profiler middleware first, then the pages.
+$pipeline = new MiddlewareQueue([
+    new ProfilerMiddleware($profiler, $psr17),
+    new ProfilerEndpoint($profiler, $psr17, $psr17),
+]);
+```
+
+Open any page of the application from `127.0.0.1` or `::1`. A small bar at the end of complete HTML pages links to
+the profile, and every profiled response carries an `X-GT-Profile: <id>` header. The pages are:
+
+| Path | Content |
+|---|---|
+| `/_profiler` | latest profiles |
+| `/_profiler/{id}` | one profile: summary, exceptions, request, route, SQL, events, container, session |
+| `/_profiler/profiler.css` | stylesheet of the pages and the bar |
+
+`examples/basic.php` runs the complete wiring with synthetic data and shows the production behaviour.
+
+## Configuration
+
+| Option | Default | Meaning |
+|---|---|---|
+| `storagePath` | required | absolute directory, created on the first write |
+| `routePrefix` | `/_profiler` | one to four lower-case path segments |
+| `allowedClientIps` | `['127.0.0.1', '::1']` | exact `REMOTE_ADDR` values; forwarded headers are ignored |
+| `maxProfiles` | 50 | profiles kept; the oldest are removed |
+| `maxQueries` / `maxEvents` | 500 / 500 | entries kept per request; totals stay exact |
+| `maxProfileBytes` | 1 MiB | larger profiles are compacted, then refused |
+| `injectToolbar` | `true` | add the bar to complete, uncompressed HTML documents |
+| `maxToolbarBodyBytes` | 5 MiB | larger HTML documents are left untouched |
+
+Invalid values raise `InvalidProfilerConfigurationException`. If the application runs in a container, add the
+address the requests come from (for example the Docker gateway) to `allowedClientIps`.
+
+## What is recorded, and what is not
+
+| Area | Recorded | Never recorded |
+|---|---|---|
+| Request | method, path, query parameter names, status, content type | query values, headers, cookies, body, client address |
+| Path | the path with token-like segments replaced by `{redacted}` | reset tokens and similar opaque segments |
+| Route | name, parameter names, registered patterns | parameter values, handlers, middleware objects |
+| SQL | statement text with every literal, number and comment masked, time, number of bound values, error class | bound values, result rows |
+| Events | event class, dispatch time | event payloads |
+| Container | counts by kind and lifetime, frozen flag, active scopes, up to 100 service ids | services, instances |
+| Session | active flag, number of keys, key names (sensitive names masked) | values, session id |
+| Exceptions | class, redacted message, file and line | arguments, stack frames |
+
+Free text (paths, messages, names) also passes through the `gouveatech/logging` Redactor: bearer tokens, JWTs, URL
+credentials, `key=value` secrets and well-known token formats are replaced.
+
+## Limitations
+
+- Only prepared statements executed through PDO are timed. `PDO::exec()`, `PDO::query()` and statements that fail
+  while being prepared are not recorded.
+- The matched route needs `RouteInfoMiddleware` inside the router, because the Router sets the route attributes on
+  the request it hands to route middleware.
+- Boot time is measured from `REQUEST_TIME_FLOAT`. When that value is missing or implausible, boot and total time
+  are shown as unknown.
+- One request is recorded at a time per profiler instance. A nested request inside a recorded one is not recorded
+  separately; its statements count towards the outer request.
+- The profile pages are English only.
+- The bar uses its own colours. It does not depend on the Design System.
+- The profiler is a development tool. It is not a production monitoring or APM system.
+
+## Quality
+
+```bash
+composer check                     # validate, lint, PHPUnit, PHPStan max, audit, example
+php scripts/browser-check.php 390  # real Chrome at one of 1920, 1440, 1024, 768, 430, 390, 360
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) and
+[SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

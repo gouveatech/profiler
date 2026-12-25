@@ -1,0 +1,64 @@
+{
+  "name": "gouveatech/profiler",
+  "description": "Local-only PHP profiler for boot and request timing, routes, container, SQL queries, events and session, with secret redaction.",
+  "type": "library",
+  "license": "MIT",
+  "keywords": ["profiler", "debugging", "performance", "sql", "psr-15", "php"],
+  "homepage": "https://github.com/gouveatech/profiler",
+  "authors": [
+    { "name": "Angelo Gouvea", "homepage": "https://github.com/gouveatech" }
+  ],
+  "support": {
+    "issues": "https://github.com/gouveatech/profiler/issues",
+    "source": "https://github.com/gouveatech/profiler",
+    "security": "https://github.com/gouveatech/profiler/security/policy"
+  },
+  "require": {
+    "php": ">=8.1 <8.6",
+    "ext-json": "*",
+    "gouveatech/core": "^0.1.0",
+    "gouveatech/http": "^0.1.0",
+    "gouveatech/logging": "^0.1.0",
+    "psr/http-factory": "^1.1",
+    "psr/http-message": "^2.0",
+    "psr/http-server-handler": "^1.0",
+    "psr/http-server-middleware": "^1.0"
+  },
+  "require-dev": {
+    "ext-dom": "*",
+    "ext-pdo_sqlite": "*",
+    "gouveatech/datalayer": "^0.2.0",
+    "gouveatech/events": "^0.1.0",
+    "nyholm/psr7": "^1.8",
+    "phpstan/phpstan": "^2.1",
+    "phpunit/phpunit": "^10.5"
+  },
+  "suggest": {
+    "ext-pdo": "Required to profile SQL queries through PdoProfiling, for example with gouveatech/datalayer connections.",
+    "gouveatech/datalayer": "Profile DataLayer queries by passing PdoProfiling::options() to ConnectionConfig.",
+    "gouveatech/events": "Profile dispatched events through EventsInstrumentation and InstrumentedEventDispatcher."
+  },
+  "autoload": {
+    "psr-4": { "GouveaTech\\Profiler\\": "src/" }
+  },
+  "autoload-dev": {
+    "psr-4": { "GouveaTech\\Profiler\\Tests\\": "tests/" }
+  },
+  "scripts": {
+    "validate-metadata": "composer validate --strict",
+    "lint": "php scripts/lint.php",
+    "test": "phpunit --configuration phpunit.xml.dist --fail-on-skipped --fail-on-warning --fail-on-risky --fail-on-deprecation",
+    "analyse": "phpstan analyse --no-progress --memory-limit=1G",
+    "security-audit": "composer audit --locked",
+    "example": "php examples/basic.php",
+    "check": ["@validate-metadata", "@lint", "@test", "@analyse", "@security-audit", "@example"]
+  },
+  "config": {
+    "sort-packages": true,
+    "allow-plugins": {},
+    "platform-check": true,
+    "platform": { "php": "8.1.0" }
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true
+}

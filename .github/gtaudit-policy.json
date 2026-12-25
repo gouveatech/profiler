@@ -1,0 +1,9 @@
+{
+  "allowed_authors": [
+    "Angelo Gouvea <256850759+angelogouvea-lab@users.noreply.github.com>"
+  ],
+  "allowed_committers": [
+    "Angelo Gouvea <256850759+angelogouvea-lab@users.noreply.github.com>"
+  ],
+  "forbidden_trailers": ["Co-Authored-By", "Signed-off-by"]
+}

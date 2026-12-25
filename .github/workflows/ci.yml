@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: PHP ${{ matrix.php }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        php: ['8.1', '8.2', '8.3', '8.4', '8.5']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, json, pdo, pdo_sqlite
+          coverage: none
+          tools: composer:v2
+      - name: Install stable dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Validate, lint, test, analyze, audit and run the example
+        run: composer check
+
+  minimal-runtime:
+    name: Required packages only / ${{ matrix.os }} / PHP ${{ matrix.php }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        php: ['8.1', '8.5']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: json
+          coverage: none
+          tools: composer:v2
+      - name: Install without development packages
+        run: composer install --no-dev --no-interaction --prefer-dist --no-progress
+      - name: Run with the standard autoloader
+        run: php scripts/minimal-runtime.php
+      - name: Run with the authoritative class map
+        run: |
+          composer dump-autoload --no-dev --classmap-authoritative
+          php scripts/minimal-runtime.php
+
+  browser:
+    name: Profiler browser / ${{ matrix.os }} / ${{ matrix.width }}px
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        width: [1920, 1440, 1024, 768, 430, 390, 360]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: browser-actions/setup-chrome@v1
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: dom, json, pdo, pdo_sqlite
+          coverage: none
+          tools: composer:v2
+      - name: Install stable dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Check the bar and pages in real Chrome, keyboard flow, no-JavaScript pages and inert production
+        run: php scripts/browser-check.php ${{ matrix.width }}
+
+  code-audit:
+    name: Code Audit and Git metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Get pinned Code Audit release
+        run: git clone --quiet --depth 1 --branch v1.1.0 https://github.com/gouveatech/gouveatech-code-audit.git "$RUNNER_TEMP/gtaudit"
+      - name: Scan repository
+        run: python -X utf8 "$RUNNER_TEMP/gtaudit/gtaudit.py" scan . --fail-on low
+      - name: Check commit metadata
+        run: python -X utf8 "$RUNNER_TEMP/gtaudit/gtaudit.py" git-meta --range HEAD --config .github/gtaudit-policy.json --lang en
