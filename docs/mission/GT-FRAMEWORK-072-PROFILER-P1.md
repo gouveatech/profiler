@@ -3,7 +3,7 @@
 **Retomada**
 - Feito e provado: `gouveatech/profiler` P1 em `0a51225` no `main`, CI pública 51865754592 aprovada em 29/29. Repositórios `gouveatech/profiler` e `gouveatech/generators` criados, com metadados aplicados.
 - Decisões fechadas: o nome `gouveatech/generators` foi adotado por convenção (ver seção 1). O profiler só liga com `APP_ENV=local` exato e só atende a lista de IPs (loopback por padrão).
-- Bloqueio atual: nenhum.
+- Bloqueio atual: o catálogo do ADM está reservado pelo Capivara (missão 073). A seção 34 pronta está na seção 12 deste relatório.
 - Próximo passo: a auditoria P2 cabe ao Capivara. Sem tag, Release ou Packagist até lá. O Capivara faz o primeiro push dos Geradores.
 
 | Campo | Valor |
@@ -196,6 +196,24 @@ Run [51865754592](https://github.com/gouveatech/profiler/actions/runs/5186575459
 - **Restrições respeitadas.** Sem tag, GitHub Release ou cadastro no Packagist. Produção não foi alterada.
 - **Limpeza.** Os servidores `php -S` de teste (portas 8791 e 8792) foram encerrados. Não sobrou Chrome nem diretório temporário.
 
-## 12. Veredito
+## 12. Catálogo do ADM (pendência de coordenação)
+
+O catálogo `docs/inventario/CATALOGO-APLICATIVOS-GOUVEATECH.md` não foi alterado. A gravação foi recusada pelo
+`gt_governanca.py reservar`, porque o arquivo está reservado pelo Capivara na missão GT-FRAMEWORK-073-GENERATORS-P1
+(de 25/12 às 20:15 até 26/12 às 08:15), e reserva de outro agente não pode ser sobrescrita.
+
+O total de pacotes no Packagist não muda: continua em **43**. Esta é a seção pronta para o catálogo, a ser aplicada por quem tiver a reserva:
+
+> ## 34. Profiler — P1 publicada no GitHub em 25/12/2026
+>
+> Raia 2D. Nomes: `gouveatech/profiler` (documentado no benchmark 06) e `gouveatech/generators` (adotado por convenção na missão GT-FRAMEWORK-072, já que ROADMAP e SEQUENCIA não fixam o nome Composer). Os dois repositórios foram criados vazios e públicos, com description e topics aplicados.
+>
+> | Pacote | Escopo P1 | CI pública | Packagist | Estado |
+> |---|---|---|---|---|
+> | `gouveatech/profiler` | Profiler só local (`APP_ENV=local` exato e lista de IPs de loopback): boot e tempo total, rota, container, SQL mascarado com N+1, eventos, sessão só com chaves e exceções; barra e páginas sem JavaScript, com CSP estrita | [51865754592](https://github.com/gouveatech/profiler/actions/runs/51865754592), 29/29: PHP 8.1–8.5 × Ubuntu/Windows, runtime `--no-dev`, Chrome real em 7 larguras × Ubuntu/Windows e Code Audit/git-meta | Ainda não cadastrado; o total permanece em **43 pacotes** | **P1 implementada**; P2 com o Capivara; sem tag, Release ou publicação |
+>
+> SHA funcional `0a51225f83312a1cb025f0c2516ab665a067e6af`; 92 testes/777 asserções, PHPStan máximo, audit limpo e 714 asserções no navegador. Relatório: [`GT-FRAMEWORK-072-PROFILER-P1`](../../profiler/docs/mission/GT-FRAMEWORK-072-PROFILER-P1.md).
+
+## 13. Veredito
 
 **PROFILER P1 IMPLEMENTADA E HOMOLOGADA NO GITHUB.** SHA funcional `0a51225f83312a1cb025f0c2516ab665a067e6af`, CI 29/29.
