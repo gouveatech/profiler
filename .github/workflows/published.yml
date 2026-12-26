@@ -1,0 +1,239 @@
+name: Published package regression
+
+# Runs the audited test suite, the real-browser checks and the production checks of tag v0.1.0 against
+# gouveatech/profiler 0.1.0 as distributed by Packagist (vendor/), never against the repository sources.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: v0.1.0
+  RELEASE_SHA: f8839acbdabd4259da7ab17e3b05aca799cc6e21
+  # The tests and scripts are the ones of the release commit itself.
+  TESTS_SHA: f8839acbdabd4259da7ab17e3b05aca799cc6e21
+
+jobs:
+  published-suite:
+    name: Packagist 0.1.0 on PHP ${{ matrix.php }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        php: ['8.1', '8.2', '8.3', '8.4', '8.5']
+    steps:
+      - name: Check out the release tag history and its test suite
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TESTS_SHA }}
+          path: release
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, json, pdo, pdo_sqlite
+          coverage: none
+          tools: composer:v2
+      - name: Install gouveatech/profiler 0.1.0 from Packagist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir consumer
+          cp -R release/tests release/scripts release/examples consumer/
+          cp release/phpunit.xml.dist consumer/
+          cat > consumer/composer.json <<'JSON'
+          {
+            "name": "gouveatech/profiler-published-regression",
+            "description": "Runs the v0.1.0 test suite against the package installed from Packagist.",
+            "license": "MIT",
+            "type": "project",
+            "require": {"gouveatech/profiler": "0.1.0"},
+            "require-dev": {
+              "gouveatech/datalayer": "^0.2.0",
+              "gouveatech/events": "^0.1.0",
+              "nyholm/psr7": "^1.8",
+              "phpunit/phpunit": "^10.5"
+            },
+            "autoload-dev": {"psr-4": {"GouveaTech\\Profiler\\Tests\\": "tests/"}},
+            "minimum-stability": "stable",
+            "prefer-stable": true,
+            "config": {"preferred-install": "dist", "allow-plugins": {}}
+          }
+          JSON
+          cd consumer
+          composer update --no-interaction --no-progress --prefer-dist
+          composer validate --strict
+          composer audit --locked
+      - name: Verify the installed package is the release tag, file by file
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C release cat-file -t "refs/tags/${RELEASE_TAG}")" = tag
+          test "$(git -C release rev-parse "refs/tags/${RELEASE_TAG}^{commit}")" = "$RELEASE_SHA"
+          test "$(git -C release rev-parse 'HEAD^{commit}')" = "$TESTS_SHA"
+          cd consumer
+          php -r '$l = json_decode(file_get_contents("composer.lock"), true); foreach ($l["packages"] as $p) { if ($p["name"] === "gouveatech/profiler") { echo $p["version"], " ", $p["source"]["reference"], " ", $p["dist"]["reference"], PHP_EOL; exit($p["version"] === "v0.1.0" && $p["source"]["reference"] === getenv("RELEASE_SHA") && $p["dist"]["reference"] === getenv("RELEASE_SHA") ? 0 : 1); } } exit(1);'
+          mkdir ../archive
+          git -C ../release archive --format=tar "$RELEASE_SHA" | tar -x -C ../archive
+          diff -r ../archive vendor/gouveatech/profiler
+          find vendor/gouveatech/profiler -type f | wc -l
+      - name: Run the release suite and the example against the published package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd consumer
+          vendor/bin/phpunit --configuration phpunit.xml.dist --fail-on-skipped --fail-on-warning --fail-on-risky --fail-on-deprecation --log-junit junit-psr4.xml
+          php examples/basic.php
+      - name: Run them again with an authoritative classmap
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd consumer
+          composer dump-autoload --classmap-authoritative
+          grep -q 'setClassMapAuthoritative(true)' vendor/composer/autoload_real.php
+          vendor/bin/phpunit --configuration phpunit.xml.dist --fail-on-skipped --fail-on-warning --fail-on-risky --fail-on-deprecation --log-junit junit-classmap.xml
+          php examples/basic.php
+      - name: Preserve the execution evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-suite-${{ matrix.os }}-php${{ matrix.php }}
+          path: |
+            consumer/composer.lock
+            consumer/junit-*.xml
+          if-no-files-found: warn
+
+  published-browser:
+    name: Packagist 0.1.0 browser / ${{ matrix.os }} / ${{ matrix.width }}px
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        width: [1920, 1440, 1024, 768, 430, 390, 360]
+    steps:
+      - name: Check out the release scripts
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TESTS_SHA }}
+          path: release
+          persist-credentials: false
+      - uses: browser-actions/setup-chrome@v1
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: dom, json, pdo, pdo_sqlite
+          coverage: none
+          tools: composer:v2
+      - name: Install gouveatech/profiler 0.1.0 from Packagist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir consumer
+          cp -R release/scripts consumer/
+          cat > consumer/composer.json <<'JSON'
+          {
+            "name": "gouveatech/profiler-published-browser",
+            "description": "Runs the v0.1.0 browser checks against the package installed from Packagist.",
+            "license": "MIT",
+            "type": "project",
+            "require": {
+              "gouveatech/profiler": "0.1.0",
+              "gouveatech/datalayer": "^0.2.0",
+              "gouveatech/events": "^0.1.0",
+              "nyholm/psr7": "^1.8"
+            },
+            "minimum-stability": "stable",
+            "prefer-stable": true,
+            "config": {"preferred-install": "dist", "allow-plugins": {}}
+          }
+          JSON
+          cd consumer
+          composer update --no-interaction --no-progress --prefer-dist
+          php -r '$l = json_decode(file_get_contents("composer.lock"), true); foreach ($l["packages"] as $p) { if ($p["name"] === "gouveatech/profiler") { exit($p["source"]["reference"] === getenv("RELEASE_SHA") && $p["dist"]["reference"] === getenv("RELEASE_SHA") ? 0 : 1); } } exit(1);'
+          test ! -e src && test ! -e resources
+      - name: Check the bar and pages in real Chrome, keyboard flow, no-JavaScript pages and inert production
+        shell: bash
+        run: cd consumer && php scripts/browser-check.php ${{ matrix.width }}
+
+  published-minimal:
+    name: Packagist 0.1.0 minimal runtime / ${{ matrix.os }} / PHP ${{ matrix.php }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        php: ['8.1', '8.5']
+    steps:
+      - name: Check out the release scripts
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TESTS_SHA }}
+          path: release
+          persist-credentials: false
+      - name: Check out the published-package checks
+        uses: actions/checkout@v4
+        with:
+          path: checks
+          persist-credentials: false
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: json
+          coverage: none
+          tools: composer:v2
+      - name: Install only gouveatech/profiler 0.1.0 from Packagist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p consumer/scripts
+          cp release/scripts/minimal-runtime.php consumer/scripts/
+          cp checks/.github/published/inert-check.php consumer/
+          cat > consumer/composer.json <<'JSON'
+          {
+            "name": "gouveatech/profiler-published-minimal",
+            "description": "Runs the v0.1.0 minimal runtime and production checks against the package installed from Packagist.",
+            "license": "MIT",
+            "type": "project",
+            "require": {"gouveatech/profiler": "0.1.0"},
+            "minimum-stability": "stable",
+            "prefer-stable": true,
+            "config": {"preferred-install": "dist", "allow-plugins": {}}
+          }
+          JSON
+          cd consumer
+          composer update --no-interaction --no-progress --prefer-dist
+          composer validate --strict
+          composer audit --locked
+          installed="$(composer show --name-only | tr -d '\r' | awk '{print $1}' | sort | tr '\n' ' ')"
+          echo "$installed"
+          for absent in gouveatech/datalayer gouveatech/events phpunit/phpunit; do
+            case " $installed " in *" $absent "*) echo "$absent must not be installed"; exit 1;; esac
+          done
+      - name: Run with the standard autoloader
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd consumer
+          php scripts/minimal-runtime.php
+          php inert-check.php
+      - name: Run with the authoritative classmap
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd consumer
+          composer dump-autoload --classmap-authoritative
+          grep -q 'setClassMapAuthoritative(true)' vendor/composer/autoload_real.php
+          php scripts/minimal-runtime.php
+          php inert-check.php
