@@ -9,7 +9,9 @@ patterns. Each request is saved as a redacted profile and shown on plain HTML pa
 The profiler only runs when `APP_ENV` is exactly `local` **and** the client address is allowed. In every other case
 it records nothing, writes nothing, adds no header or toolbar, and its pages behave as if they did not exist.
 
-> Status: P1 candidate for 0.1.0. Not yet tagged or published on Packagist.
+> Current version: **0.1.0** ([release notes](docs/RELEASE-NOTES-v0.1.0.md)). Published on
+> [Packagist](https://packagist.org/packages/gouveatech/profiler) after the independent audit
+> [GT-FRAMEWORK-075](docs/mission/GT-FRAMEWORK-075-PROFILER-AUDIT.md).
 
 ## Requirements
 
@@ -23,7 +25,7 @@ No Node.js, React or other front-end build is involved.
 ## Installation
 
 ```bash
-composer require --dev gouveatech/profiler
+composer require --dev gouveatech/profiler:^0.1
 ```
 
 Install it as a development dependency. Even if it reaches production, the environment gate keeps it disabled.
@@ -142,10 +144,20 @@ credentials, `key=value` secrets and well-known token formats are replaced.
   the request it hands to route middleware.
 - Boot time is measured from `REQUEST_TIME_FLOAT`. When that value is missing or implausible, boot and total time
   are shown as unknown.
-- One request is recorded at a time per profiler instance. A nested request inside a recorded one is not recorded
-  separately; its statements count towards the outer request.
+- One request is recorded at a time per execution context (the main context or each PHP Fiber). A nested request
+  inside a recorded one is not recorded separately; its statements count towards the outer request.
 - The profile pages are English only.
 - The bar uses its own colours. It does not depend on the Design System.
+- Free-text redaction is pattern-based. A secret in an unusual format inside free text (messages, paths, names)
+  can survive; no absolute protection is claimed for free text.
+- `SessionInspector::native()` reads the process `$_SESSION`. Fiber-based servers must supply request-scoped key
+  names with `SessionInspector::fromKeys()`.
+- On Windows the store inherits the parent NTFS ACL, which portable PHP cannot inspect; keep the directory private.
+  On POSIX only group/other mode bits are checked, not extended ACLs.
+- Symbolic links are checked before each operation. A local attacker able to swap path components concurrently can
+  still race the checks; the storage directory must be private.
+- Never expose an `APP_ENV=local` application through a public reverse proxy (see Configuration).
+- The browser checks are not a WCAG certification, and no physical device or screen-reader testing was done.
 - The profiler is a development tool. It is not a production monitoring or APM system.
 
 ## Quality

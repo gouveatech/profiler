@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| 0.1.x (candidate) | Yes |
+| 0.1.x | Yes |
 
 ## Reporting
 
@@ -22,3 +22,7 @@ The profiler is a development tool. Its main guarantees are listed in [docs/THRE
 - it never stores bound SQL values, headers, cookies, session values or request bodies.
 
 Any way to break one of these is a security issue.
+
+Out of scope, documented as limitations: free-text redaction is pattern-based, and an `APP_ENV=local`
+application published through a public reverse proxy that strips forwarding headers cannot be protected by the
+client allow-list.
