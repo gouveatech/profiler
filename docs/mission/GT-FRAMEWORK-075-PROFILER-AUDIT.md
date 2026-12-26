@@ -1,10 +1,10 @@
 # GT-FRAMEWORK-075-PROFILER-AUDIT — auditoria independente P2
 
 **Retomada**
-- Feito e provado: correções P2 no SHA `f867487f0536888e874e024aa51f82e298ec05c8`; suíte 106/830; Chrome 714; CI 51880792923 29/29.
+- Feito e provado: correções P2 no SHA `f867487f0536888e874e024aa51f82e298ec05c8`; suíte 106/830; Chrome 714; CI funcional 51880792923 e CI do relatório 51881617991, ambas 29/29.
 - Decisões fechadas: APIs públicas preservadas; só o SHA exato do `main` público foi usado no consumidor VCS; nenhum cadastro Packagist, tag ou Release.
-- Bloqueio atual: nenhum técnico; falta registrar esta auditoria no catálogo ADM e confirmar a CI do commit documental.
-- Próximo passo: commit/push deste relatório, seção 35 do catálogo ADM, confirmar a CI e liberar as reservas.
+- Bloqueio atual: nenhum; a seção 35 está no catálogo ADM pelo commit `9dcca1f9b15e9d8b4d9ba05f40e90246cdb48ddb`, preservando a seção 34 e o total de 43 pacotes.
+- Próximo passo: P3/P4 de release; esta missão não cria tag, Release ou publicação Packagist.
 
 | Campo | Valor |
 |---|---|
@@ -83,5 +83,5 @@ As regressões novas foram executadas contra o estado corrigido. As reproduçõe
 ## Governança e próximos passos
 
 - O SHA P2 é `f867487f0536888e874e024aa51f82e298ec05c8`. Commit feito com a identidade autorizada; `git-meta` registrou zero achados. Push normal para `main`; sem force push.
-- A seção 35 do catálogo ADM deve registrar Profiler como **P2 aprovada para release**, mantendo a seção 34 de Generators intocada e o total de 43 pacotes.
+- A seção 35 do catálogo ADM registra Profiler como **P2 aprovada para release** no commit `9dcca1f9b15e9d8b4d9ba05f40e90246cdb48ddb`; a seção 34 de Generators permanece intocada e o total é 43 pacotes.
 - Próxima fase é P3/P4 de release; esta auditoria não cria tag nem publica pacote.
