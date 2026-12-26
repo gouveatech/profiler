@@ -8,8 +8,10 @@ use GouveaTech\Profiler\Exception\ProfileStorageException;
 use GouveaTech\Profiler\Http\ProfilerMiddleware;
 use GouveaTech\Profiler\Profile\Profile;
 use GouveaTech\Profiler\ProfilerConfig;
+use GouveaTech\Profiler\Session\SessionInspector;
 use GouveaTech\Profiler\Storage\InMemoryProfileStore;
 use GouveaTech\Profiler\Storage\ProfileStoreInterface;
+use Fiber;
 use LogicException;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
@@ -101,6 +103,29 @@ final class LifecycleTest extends ProfilerTestCase
         }
     }
 
+    public function testAStoragePathBelowASymbolicLinkAncestorIsRefused(): void
+    {
+        $target = $this->temporaryPath();
+        mkdir($target);
+        $link = $this->temporaryPath();
+        if (!@symlink($target, $link)) {
+            self::assertSame('Windows', PHP_OS_FAMILY, 'Symbolic links must be available outside Windows.');
+
+            return;
+        }
+        try {
+            $profiler = $this->profiler(config: new ProfilerConfig($link . DIRECTORY_SEPARATOR . 'profiles'));
+            $response = (new ProfilerMiddleware($profiler, $this->http))->process(
+                $this->request('GET', '/through-link'),
+                $this->handler(fn (): ResponseInterface => $this->http->createResponse(200)),
+            );
+            self::assertFalse($response->hasHeader(ProfilerMiddleware::HEADER));
+            self::assertSame([], self::filesIn($target), 'No profile file or directory may be created through the ancestor link.');
+        } finally {
+            PHP_OS_FAMILY === 'Windows' ? @rmdir($link) : @unlink($link);
+        }
+    }
+
     public function testNothingLeaksBetweenRequests(): void
     {
         $store = new InMemoryProfileStore();
@@ -153,6 +178,54 @@ final class LifecycleTest extends ProfilerTestCase
         self::assertCount(1, $store->latest());
         self::assertSame('/outer', $store->latest()[0]->path);
         self::assertSame(['SELECT from_inner'], array_column($store->latest()[0]->queries, 'sql'));
+    }
+
+    public function testConcurrentFibersKeepRequestContextsIndependent(): void
+    {
+        $store = new InMemoryProfileStore();
+        /** @var array<int, list<string>> $sessionKeys */
+        $sessionKeys = [];
+        $profiler = $this->profiler(store: $store)->withSession(SessionInspector::fromKeys(static function () use (&$sessionKeys): array {
+            $fiber = Fiber::getCurrent();
+
+            return $fiber === null ? [] : ($sessionKeys[spl_object_id($fiber)] ?? []);
+        }));
+        $middleware = new ProfilerMiddleware($profiler, $this->http);
+        $first = new Fiber(function () use ($middleware, $profiler): void {
+            $middleware->process($this->request('GET', '/fiber-a'), $this->handler(function () use ($profiler): ResponseInterface {
+                $profiler->recordQuery('SELECT id FROM table_a', 1000, 0);
+                Fiber::suspend();
+                $profiler->recordQuery('SELECT id FROM table_a WHERE active = 1', 1000, 0);
+
+                return $this->http->createResponse(201);
+            }));
+        });
+        $second = new Fiber(function () use ($middleware, $profiler): void {
+            $middleware->process($this->request('GET', '/fiber-b'), $this->handler(function () use ($profiler): ResponseInterface {
+                $profiler->recordQuery('SELECT id FROM table_b', 1000, 0);
+
+                return $this->http->createResponse(202);
+            }));
+        });
+        $sessionKeys[spl_object_id($first)] = ['tenant_alpha'];
+        $sessionKeys[spl_object_id($second)] = ['tenant_beta'];
+
+        $first->start();
+        $second->start();
+        $first->resume();
+
+        $profiles = $store->latest(2);
+        self::assertCount(2, $profiles, 'Each concurrently active Fiber receives a profile.');
+        $byPath = [];
+        $sessionsByPath = [];
+        foreach ($profiles as $profile) {
+            $byPath[$profile->path] = array_column($profile->queries, 'sql');
+            $sessionsByPath[$profile->path] = $profile->session;
+        }
+        self::assertSame(['SELECT id FROM table_a', 'SELECT id FROM table_a WHERE active = ?'], $byPath['/fiber-a'] ?? null);
+        self::assertSame(['SELECT id FROM table_b'], $byPath['/fiber-b'] ?? null);
+        self::assertSame(['tenant_alpha'], $sessionsByPath['/fiber-a']['keys'] ?? null);
+        self::assertSame(['tenant_beta'], $sessionsByPath['/fiber-b']['keys'] ?? null);
     }
 
     public function testProfilerPagesAreNotProfiled(): void

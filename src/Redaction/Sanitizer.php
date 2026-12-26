@@ -21,6 +21,7 @@ final class Sanitizer
     public const SEGMENT_MASK = '{redacted}';
     public const MAX_SQL_BYTES = 4096;
     public const MAX_TEXT_BYTES = 1024;
+    private const MAX_KEY_CANDIDATES = 10_000;
 
     private readonly Redactor $redactor;
 
@@ -32,6 +33,9 @@ final class Sanitizer
     public function sql(#[\SensitiveParameter] string $sql): string
     {
         $length = strlen($sql);
+        if ($length > self::MAX_SQL_BYTES) {
+            return '/* query omitted */';
+        }
         $out = '';
         $i = 0;
         while ($i < $length) {
@@ -69,8 +73,7 @@ final class Sanitizer
                 continue;
             }
             if ($char === '/' && $next === '*') {
-                $end = strpos($sql, '*/', $i + 2);
-                $i = $end === false ? $length : $end + 2;
+                $i = self::skipBlockComment($sql, $i);
                 $out .= '/* ? */';
                 continue;
             }
@@ -102,7 +105,10 @@ final class Sanitizer
         if ($path === '') {
             return '/';
         }
-        $segments = explode('/', self::limit($path, self::MAX_TEXT_BYTES));
+        if (strlen($path) > self::MAX_TEXT_BYTES) {
+            return '[path omitted]';
+        }
+        $segments = explode('/', $path);
         foreach ($segments as $index => $segment) {
             if (self::looksLikeToken(rawurldecode($segment))) {
                 $segments[$index] = self::SEGMENT_MASK;
@@ -115,9 +121,31 @@ final class Sanitizer
     /** A bounded, pattern-redacted single line of text. */
     public function text(#[\SensitiveParameter] string $text, int $limit = self::MAX_TEXT_BYTES): string
     {
+        $limit = max(0, $limit);
+        if (strlen($text) > $limit) {
+            return '[text omitted]';
+        }
         $line = (string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $text);
 
-        return $this->redactor->redactText(self::limit($line, $limit));
+        return $this->redactor->redactText($line);
+    }
+
+    /** Keeps only the media type; untrusted parameters can contain credentials or boundary data. */
+    public function contentType(#[\SensitiveParameter] string $value): string
+    {
+        if ($value === '') {
+            return '';
+        }
+        if (strlen($value) > 256) {
+            return 'unknown';
+        }
+        $separator = strpos($value, ';');
+        if ($separator !== false) {
+            $value = substr($value, 0, $separator);
+        }
+        $mediaType = strtolower(trim($value));
+
+        return preg_match('~\A[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*\z~', $mediaType) === 1 ? $mediaType : 'unknown';
     }
 
     /**
@@ -129,7 +157,12 @@ final class Sanitizer
     public function keys(iterable $keys, int $limit = 100): array
     {
         $result = [];
+        $candidates = 0;
         foreach ($keys as $key) {
+            if (++$candidates > self::MAX_KEY_CANDIDATES) {
+                $result[] = '[more keys truncated]';
+                break;
+            }
             if (count($result) >= $limit) {
                 $result[] = '[more keys truncated]';
                 break;
@@ -138,7 +171,7 @@ final class Sanitizer
                 continue;
             }
             $name = (string) $key;
-            $result[] = $this->redactor->isSensitiveKey($name) || self::looksLikeToken($name) || strlen($name) > 128
+            $result[] = strlen($name) > 128 || $this->redactor->isSensitiveKey($name) || self::looksLikeToken($name)
                 ? '[REDACTED]'
                 : $this->text($name, 128);
         }
@@ -148,7 +181,7 @@ final class Sanitizer
 
     public function isSensitiveKey(string $key): bool
     {
-        return $this->redactor->isSensitiveKey($key);
+        return strlen($key) > 128 || $this->redactor->isSensitiveKey($key);
     }
 
     /** Opaque values such as reset tokens, API keys and session ids: long, unspaced, mixed letters and digits. */
@@ -179,6 +212,28 @@ final class Sanitizer
                 return $i + 1;
             }
             ++$i;
+        }
+
+        return $length;
+    }
+
+    private static function skipBlockComment(string $sql, int $start): int
+    {
+        $length = strlen($sql);
+        $depth = 1;
+        for ($index = $start + 2; $index < $length - 1; ++$index) {
+            if ($sql[$index] === '/' && $sql[$index + 1] === '*') {
+                ++$depth;
+                ++$index;
+                continue;
+            }
+            if ($sql[$index] === '*' && $sql[$index + 1] === '/') {
+                --$depth;
+                if ($depth === 0) {
+                    return $index + 2;
+                }
+                ++$index;
+            }
         }
 
         return $length;

@@ -46,9 +46,15 @@ use GouveaTech\Profiler\Profiler;
 use GouveaTech\Profiler\ProfilerConfig;
 use GouveaTech\Profiler\Session\SessionInspector;
 
+$storageRoot = PHP_OS_FAMILY === 'Windows' ? getenv('LOCALAPPDATA') : sys_get_temp_dir();
+if (!is_string($storageRoot) || $storageRoot === '') {
+    throw new RuntimeException('A private local profiler storage directory is required.');
+}
+$storagePath = $storageRoot . DIRECTORY_SEPARATOR . 'GouveaTech' . DIRECTORY_SEPARATOR . 'Profiler';
+
 $profiler = Profiler::fromEnvironment(
     Environment::fromProcess(),
-    new ProfilerConfig(__DIR__ . '/var/profiler'),   // absolute directory for the redacted profiles
+    new ProfilerConfig($storagePath),                // outside the web root; verify the parent ACL on Windows
 )
     ->withContainer($container)                     // gouveatech/core Container
     ->withRouter($router)                           // gouveatech/http Router
@@ -85,9 +91,9 @@ the profile, and every profiled response carries an `X-GT-Profile: <id>` header.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `storagePath` | required | absolute directory, created on the first write |
+| `storagePath` | required | absolute local directory outside the web root, created on the first write |
 | `routePrefix` | `/_profiler` | one to four lower-case path segments |
-| `allowedClientIps` | `['127.0.0.1', '::1']` | exact `REMOTE_ADDR` values; forwarded headers are ignored |
+| `allowedClientIps` | `['127.0.0.1', '::1']` | exact direct peer `REMOTE_ADDR` values; requests with common forwarded-client-IP headers are denied |
 | `maxProfiles` | 50 | profiles kept; the oldest are removed |
 | `maxQueries` / `maxEvents` | 500 / 500 | entries kept per request; totals stay exact |
 | `maxProfileBytes` | 1 MiB | larger profiles are compacted, then refused |
@@ -95,7 +101,22 @@ the profile, and every profiled response carries an `X-GT-Profile: <id>` header.
 | `maxToolbarBodyBytes` | 5 MiB | larger HTML documents are left untouched |
 
 Invalid values raise `InvalidProfilerConfigurationException`. If the application runs in a container, add the
-address the requests come from (for example the Docker gateway) to `allowedClientIps`.
+address the requests come from (for example the Docker gateway) to `allowedClientIps`. Do not publish an
+`APP_ENV=local` application through a public reverse proxy: the Profiler cannot recover the original peer address
+when a proxy strips forwarding headers.
+
+SQL over 4 KiB, free text over its field limit, paths over 1 KiB, and query strings over 16 KiB are omitted before
+parsing. Query values are skipped without `parse_str()`. One request can be recorded per main execution context or
+PHP Fiber; nested calls in the same context remain part of its outer request. Session key enumeration stops after
+10,000 entries to keep hostile or unusually large session stores from blocking the request. Only the media type
+from `Content-Type` is retained; parameters such as boundaries and credentials are discarded. Profiles loaded
+from files are redacted again before display.
+
+`SessionInspector::native()` reads the active process `$_SESSION`. In a long-running Fiber server, provide
+request-scoped key names through `SessionInspector::fromKeys()` so each profile uses the current request context.
+On POSIX, an existing storage directory must be private to its owner (mode 0700); reads and writes fail closed
+when group or other permission bits are present. Windows ACLs are not available through portable PHP filesystem
+metadata, so the store inherits the parent NTFS ACL and the application must use a private directory.
 
 ## What is recorded, and what is not
 

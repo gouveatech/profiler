@@ -102,6 +102,9 @@ final class EnvironmentProtectionTest extends ProfilerTestCase
         self::assertTrue($profiler->allows($this->request()));
         self::assertTrue($profiler->allows($this->request('GET', '/', ['REMOTE_ADDR' => '::1'])));
         self::assertTrue($profiler->allows($this->request('GET', '/', ['REMOTE_ADDR' => '0:0:0:0:0:0:0:1'])), 'IPv6 forms are normalised.');
+        foreach (['Forwarded', 'X-Forwarded-For', 'X-Real-IP', 'X-Client-IP', 'CF-Connecting-IP', 'True-Client-IP'] as $header) {
+            self::assertFalse($profiler->allows($this->request()->withHeader($header, '198.51.100.7')), $header);
+        }
 
         $denied = [
             'remote address' => ['REMOTE_ADDR' => '203.0.113.7'],
@@ -110,7 +113,7 @@ final class EnvironmentProtectionTest extends ProfilerTestCase
             'not an address' => ['REMOTE_ADDR' => 'localhost'],
             'array address' => ['REMOTE_ADDR' => ['127.0.0.1']],
             'address with port' => ['REMOTE_ADDR' => '127.0.0.1:8080'],
-            'forwarded header ignored' => ['REMOTE_ADDR' => '203.0.113.7', 'HTTP_X_FORWARDED_FOR' => '127.0.0.1', 'HTTP_X_REAL_IP' => '127.0.0.1'],
+            'forwarded header cannot permit a remote peer' => ['REMOTE_ADDR' => '203.0.113.7', 'HTTP_X_FORWARDED_FOR' => '127.0.0.1', 'HTTP_X_REAL_IP' => '127.0.0.1'],
         ];
         $endpoint = new ProfilerEndpoint($profiler, $this->http, $this->http);
         foreach ($denied as $case => $server) {

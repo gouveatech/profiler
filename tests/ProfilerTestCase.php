@@ -110,6 +110,12 @@ abstract class ProfilerTestCase extends TestCase
         return $files;
     }
 
+    /** @return list<string> */
+    protected static function profileFilesIn(string $directory): array
+    {
+        return array_values(array_filter(self::filesIn($directory), static fn (string $path): bool => str_ends_with($path, '.json')));
+    }
+
     private static function removeTree(string $directory): void
     {
         if (!is_dir($directory)) {

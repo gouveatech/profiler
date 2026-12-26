@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GouveaTech\Profiler\Profile;
 
 use GouveaTech\Profiler\Exception\ProfileStorageException;
+use GouveaTech\Profiler\Redaction\Sanitizer;
 
 /**
  * One finished, already redacted request profile.
@@ -25,6 +26,8 @@ final class Profile
 {
     public const SCHEMA = 1;
     public const ID_PATTERN = '/\A[a-f0-9]{32}\z/';
+    private const MAX_ITEMS = 10_000;
+    private const MAX_STRING_BYTES = 65_536;
 
     /**
      * @param list<string>          $queryKeys
@@ -131,6 +134,9 @@ final class Profile
         if (($data['schema'] ?? null) !== self::SCHEMA) {
             throw new ProfileStorageException('The stored profile uses an unknown schema.');
         }
+        foreach (['routes', 'queries', 'repeated_queries', 'events', 'exceptions'] as $key) {
+            self::items($data[$key] ?? null);
+        }
         $request = self::map($data['request'] ?? null);
         $timing = self::map($data['timing'] ?? null);
         $memory = self::map($data['memory'] ?? null);
@@ -190,7 +196,7 @@ final class Profile
             $session = ['active' => self::bool($raw['active'] ?? null), 'count' => self::int($raw['count'] ?? null), 'keys' => self::strings($raw['keys'] ?? null)];
         }
 
-        return new self(
+        $profile = new self(
             self::string($data['id'] ?? null),
             self::string($data['created_at'] ?? null),
             self::string($request['method'] ?? null),
@@ -218,6 +224,105 @@ final class Profile
             $exceptions,
             self::bool($data['truncated'] ?? null),
         );
+
+        return $profile->redactedAfterRead();
+    }
+
+    private function redactedAfterRead(): self
+    {
+        $sanitizer = new Sanitizer();
+        $routes = [];
+        foreach ($this->routes as $route) {
+            $routes[] = [
+                'method' => $sanitizer->text($route['method'], 16),
+                'path' => $sanitizer->path($route['path']),
+                'name' => $route['name'] === null ? null : $sanitizer->text($route['name'], 256),
+            ];
+        }
+        $container = $this->container === null ? null : [
+            'definitions' => $this->container['definitions'],
+            'aliases' => $this->container['aliases'],
+            'by_kind' => self::redactedCounts($this->container['by_kind'], $sanitizer),
+            'by_lifetime' => self::redactedCounts($this->container['by_lifetime'], $sanitizer),
+            'frozen' => $this->container['frozen'],
+            'active_scopes' => $this->container['active_scopes'],
+            'ids' => $sanitizer->keys($this->container['ids'], 100),
+        ];
+        $queries = [];
+        foreach ($this->queries as $query) {
+            $queries[] = [
+                'sql' => $sanitizer->sql($query['sql']),
+                'ms' => $query['ms'],
+                'parameters' => $query['parameters'],
+                'error' => $query['error'] === null ? null : $sanitizer->text($query['error'], 256),
+            ];
+        }
+        $repeatedQueries = [];
+        foreach ($this->repeatedQueries as $query) {
+            $repeatedQueries[] = ['sql' => $sanitizer->sql($query['sql']), 'count' => $query['count'], 'ms' => $query['ms']];
+        }
+        $events = [];
+        foreach ($this->events as $event) {
+            $events[] = ['event' => $sanitizer->text($event['event'], 256), 'ms' => $event['ms']];
+        }
+        $session = $this->session;
+        if ($session !== null) {
+            $session['keys'] = $sanitizer->keys($session['keys'], 100);
+        }
+        $exceptions = [];
+        foreach ($this->exceptions as $exception) {
+            $exceptions[] = [
+                'class' => $sanitizer->text($exception['class'], 256),
+                'message' => $sanitizer->text($exception['message'], 1024),
+                'file' => $sanitizer->text($exception['file'], 512),
+                'line' => $exception['line'],
+            ];
+        }
+
+        return new self(
+            $this->id,
+            $sanitizer->text($this->createdAt, 64),
+            $sanitizer->text($this->method, 16),
+            $sanitizer->path($this->path),
+            $sanitizer->keys($this->queryKeys, 50),
+            $this->status,
+            $sanitizer->contentType($this->contentType),
+            $this->bootMs,
+            $this->appMs,
+            $this->totalMs,
+            $this->peakMemoryBytes,
+            $this->routeName === null ? null : $sanitizer->text($this->routeName, 256),
+            $sanitizer->keys($this->routeParameters, 32),
+            $this->routeMatched,
+            $routes,
+            $this->routesTotal,
+            $container,
+            $queries,
+            $this->queriesTotal,
+            $this->queriesMs,
+            $repeatedQueries,
+            $events,
+            $this->eventsTotal,
+            $session,
+            $exceptions,
+            $this->truncated,
+        );
+    }
+
+    /**
+     * @param array<string, int> $counts
+     * @return array<string, int>
+     */
+    private static function redactedCounts(array $counts, Sanitizer $sanitizer): array
+    {
+        $result = [];
+        foreach ($counts as $name => $count) {
+            $name = $sanitizer->text($name, 64);
+            $result[$name] = ($result[$name] ?? 0) + $count;
+        }
+        ksort($result);
+
+        return $result;
     }
 
     /** @return array<array-key, mixed> */
@@ -233,7 +338,7 @@ final class Profile
     /** @return list<mixed> */
     private static function items(mixed $value): array
     {
-        if (!is_array($value) || !array_is_list($value)) {
+        if (!is_array($value) || !array_is_list($value) || count($value) > self::MAX_ITEMS) {
             throw new ProfileStorageException('The stored profile is malformed.');
         }
 
@@ -242,7 +347,7 @@ final class Profile
 
     private static function string(mixed $value): string
     {
-        if (!is_string($value)) {
+        if (!is_string($value) || strlen($value) > self::MAX_STRING_BYTES) {
             throw new ProfileStorageException('The stored profile is malformed.');
         }
 
@@ -300,8 +405,12 @@ final class Profile
     /** @return array<string, int> */
     private static function counts(mixed $value): array
     {
+        $counts = self::map($value);
+        if (count($counts) > self::MAX_ITEMS) {
+            throw new ProfileStorageException('The stored profile is malformed.');
+        }
         $result = [];
-        foreach (self::map($value) as $key => $count) {
+        foreach ($counts as $key => $count) {
             $result[(string) $key] = self::int($count);
         }
 

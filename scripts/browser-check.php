@@ -16,6 +16,7 @@ declare(strict_types=1);
  *  - the production server: no toolbar, no header and the application's own 404 for the profiler pages.
  *
  * Usage: php scripts/browser-check.php <width>   (one of 1920, 1440, 1024, 768, 430, 390, 360)
+ * Optional: GT_PROFILER_BROWSER_LOCAL_PORT and GT_PROFILER_BROWSER_PRODUCTION_PORT pin the loopback test servers.
  */
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -57,8 +58,8 @@ $check = static function (bool $condition, string $message) use (&$checks): void
 };
 
 try {
-    $local = startServer($directory, 'local', $servers);
-    $production = startServer($directory, 'production', $servers);
+    $local = startServer($directory, 'local', $servers, requestedPort('GT_PROFILER_BROWSER_LOCAL_PORT'));
+    $production = startServer($directory, 'production', $servers, requestedPort('GT_PROFILER_BROWSER_PRODUCTION_PORT'));
 
     // An error profile, created by a plain HTTP request before the browser starts.
     $failure = httpGet($local . '/failure');
@@ -206,15 +207,30 @@ try {
 /**
  * @param list<array{process: resource}> $servers
  */
-function startServer(string $directory, string $environment, array &$servers): string
+function requestedPort(string $environmentName): ?int
 {
-    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    $value = getenv($environmentName);
+    if ($value === false || $value === '') {
+        return null;
+    }
+    if (!is_string($value) || !ctype_digit($value) || (int) $value < 1024 || (int) $value > 65535) {
+        throw new RuntimeException($environmentName . ' must be an unused TCP port between 1024 and 65535.');
+    }
+
+    return (int) $value;
+}
+
+/** @param list<array{process: resource}> $servers */
+function startServer(string $directory, string $environment, array &$servers, ?int $requestedPort = null): string
+{
+    $socket = stream_socket_server('tcp://127.0.0.1:' . ($requestedPort ?? 0), $errorCode, $errorMessage);
     if (!is_resource($socket)) {
-        throw new RuntimeException('A local server port could not be reserved.');
+        $detail = $requestedPort === null ? '' : ' on the requested fixed port ' . $requestedPort;
+        throw new RuntimeException('A local server port could not be reserved' . $detail . '. ' . $errorMessage);
     }
     $address = (string) stream_socket_get_name($socket, false);
     fclose($socket);
-    $port = (int) substr($address, strrpos($address, ':') + 1);
+    $port = $requestedPort ?? (int) substr($address, strrpos($address, ':') + 1);
     $env = getenv();
     unset($env['APP_ENV'], $env['app_env']);
     $env['APP_ENV'] = $environment;

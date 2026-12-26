@@ -17,8 +17,10 @@ use GouveaTech\Profiler\Redaction\Sanitizer;
 use GouveaTech\Profiler\Session\SessionInspector;
 use GouveaTech\Profiler\Storage\FileProfileStore;
 use GouveaTech\Profiler\Storage\ProfileStoreInterface;
+use Fiber;
 use Psr\Http\Message\ServerRequestInterface;
 use Throwable;
+use WeakMap;
 
 /**
  * Entry point of the local profiler.
@@ -27,13 +29,17 @@ use Throwable;
  * permanently disabled: it records nothing, creates no files, installs no PDO instrumentation, adds no header or
  * toolbar, and its pages behave as if they did not exist.
  *
- * At most one request is recorded at a time. Collectors (PDO statements, event dispatch, route middleware) only
- * write into the request that is being recorded; calls outside a recording are dropped, so nothing leaks from one
- * request into the next in long-running workers.
+ * At most one request is recorded in each execution context. Fibers have independent recorders, while nested calls
+ * in the same context remain attached to the outer request. Collectors outside a recording are dropped.
  */
 final class Profiler
 {
+    private const MAX_QUERY_BYTES = 16_384;
+    private const MAX_QUERY_KEYS = 50;
+
     private ?ProfileRecorder $current = null;
+    /** @var WeakMap<object, ProfileRecorder> */
+    private WeakMap $fiberRecorders;
     private ?ProfileStoreInterface $store;
     private ?ContainerInspector $containerInspector = null;
     private ?RouteTable $routeTable = null;
@@ -46,6 +52,7 @@ final class Profiler
         ?ProfileStoreInterface $store,
     ) {
         $this->store = $store;
+        $this->fiberRecorders = new WeakMap();
     }
 
     /**
@@ -116,13 +123,18 @@ final class Profiler
     }
 
     /**
-     * True only when the profiler is enabled and the request comes from an allowed client address. Only the
-     * REMOTE_ADDR server parameter is consulted; X-Forwarded-For and similar headers are ignored on purpose.
+     * True only when the profiler is enabled and the direct peer is allowed. Forwarded-client-IP headers cause
+     * denial so a local reverse proxy cannot silently turn a public client into an allowed loopback peer.
      */
     public function allows(ServerRequestInterface $request): bool
     {
         if (!$this->enabled) {
             return false;
+        }
+        foreach (['Forwarded', 'X-Forwarded-For', 'X-Real-IP', 'X-Client-IP', 'CF-Connecting-IP', 'True-Client-IP'] as $header) {
+            if ($request->hasHeader($header)) {
+                return false;
+            }
         }
         $address = $request->getServerParams()['REMOTE_ADDR'] ?? null;
         if (!is_string($address) || filter_var($address, FILTER_VALIDATE_IP) === false) {
@@ -146,60 +158,59 @@ final class Profiler
 
     /**
      * Starts recording a request. Returns false (and records nothing) when the profiler is disabled, the client
-     * is not allowed, the request targets the profiler pages or another request is already being recorded.
+     * is not allowed, the request targets the profiler pages or another request is already being recorded in this
+     * execution context.
      */
     public function begin(ServerRequestInterface $request): bool
     {
-        if ($this->current !== null || !$this->allows($request) || $this->isProfilerPath($request->getUri()->getPath())) {
+        if ($this->currentRecorder() !== null || !$this->allows($request) || $this->isProfilerPath($request->getUri()->getPath())) {
             return false;
         }
-        $query = [];
-        parse_str($request->getUri()->getQuery(), $query);
         $method = $request->getMethod();
-        $this->current = new ProfileRecorder(
+        $this->setCurrentRecorder(new ProfileRecorder(
             bin2hex(random_bytes(16)),
             $this->sanitizer,
             preg_match('/\A[A-Z]{1,16}\z/', $method) === 1 ? $method : 'INVALID',
             $this->sanitizer->path($request->getUri()->getPath()),
-            $this->sanitizer->keys(array_keys($query), 50),
+            $this->queryKeys($request->getUri()->getQuery()),
             self::requestStartedAt($request),
             $this->config->maxQueries,
             $this->config->maxEvents,
-        );
+        ));
 
         return true;
     }
 
     public function isRecording(): bool
     {
-        return $this->current !== null;
+        return $this->currentRecorder() !== null;
     }
 
     public function currentId(): ?string
     {
-        return $this->current?->id;
+        return $this->currentRecorder()?->id;
     }
 
     /** Called by PDO instrumentation. The SQL is sanitized immediately; parameter values are never received. */
     public function recordQuery(#[\SensitiveParameter] string $sql, int $durationNs, int $parameterCount, ?string $errorClass = null): void
     {
-        $this->current?->recordQuery($sql, $durationNs, $parameterCount, $errorClass);
+        $this->currentRecorder()?->recordQuery($sql, $durationNs, $parameterCount, $errorClass);
     }
 
     public function recordEvent(object $event, int $durationNs): void
     {
-        $this->current?->recordEvent(get_debug_type($event), $durationNs);
+        $this->currentRecorder()?->recordEvent(get_debug_type($event), $durationNs);
     }
 
     /** @param iterable<mixed> $parameterNames */
     public function recordRoute(?string $name, iterable $parameterNames): void
     {
-        $this->current?->recordRoute($name, $parameterNames);
+        $this->currentRecorder()?->recordRoute($name, $parameterNames);
     }
 
     public function recordException(Throwable $exception): void
     {
-        $this->current?->recordException($exception);
+        $this->currentRecorder()?->recordException($exception);
     }
 
     /**
@@ -208,8 +219,8 @@ final class Profiler
      */
     public function end(int $status, string $contentType = ''): ?Profile
     {
-        $recorder = $this->current;
-        $this->current = null;
+        $recorder = $this->currentRecorder();
+        $this->setCurrentRecorder(null);
         if ($recorder === null) {
             return null;
         }
@@ -234,7 +245,82 @@ final class Profiler
     /** Drops the current recording without storing it. */
     public function abandon(): void
     {
+        $this->setCurrentRecorder(null);
+    }
+
+    /** @return list<string> */
+    private function queryKeys(string $query): array
+    {
+        if ($query === '') {
+            return [];
+        }
+        if (strlen($query) > self::MAX_QUERY_BYTES) {
+            return ['[query keys omitted]'];
+        }
+
+        $keys = [];
+        $seen = [];
+        $length = strlen($query);
+        $offset = 0;
+        while ($offset < $length) {
+            if (count($keys) >= self::MAX_QUERY_KEYS) {
+                $keys[] = '[more keys truncated]';
+                break;
+            }
+            $end = strpos($query, '&', $offset);
+            if ($end === false) {
+                $end = $length;
+            }
+            $equals = strpos($query, '=', $offset);
+            $nameEnd = $equals !== false && $equals < $end ? $equals : $end;
+            if ($nameEnd > $offset) {
+                $name = urldecode(substr($query, $offset, $nameEnd - $offset));
+                $bracket = strpos($name, '[');
+                if ($bracket !== false) {
+                    $name = substr($name, 0, $bracket);
+                }
+                $name = str_replace([' ', '.'], '_', $name);
+                if ($name !== '' && !isset($seen[$name])) {
+                    $seen[$name] = true;
+                    $keys[] = $name;
+                }
+            }
+            $offset = $end + 1;
+        }
+
+        return $this->sanitizer->keys($keys, self::MAX_QUERY_KEYS);
+    }
+
+    private function currentRecorder(): ?ProfileRecorder
+    {
+        $fiber = Fiber::getCurrent();
+        if ($fiber === null) {
+            return $this->current;
+        }
+
+        return $this->fiberRecorders[$fiber] ?? null;
+    }
+
+    private function setCurrentRecorder(?ProfileRecorder $recorder): void
+    {
+        $fiber = Fiber::getCurrent();
+        if ($fiber === null) {
+            $this->current = $recorder;
+
+            return;
+        }
+        if ($recorder === null) {
+            unset($this->fiberRecorders[$fiber]);
+
+            return;
+        }
+        $this->fiberRecorders[$fiber] = $recorder;
+    }
+
+    private function __clone(): void
+    {
         $this->current = null;
+        $this->fiberRecorders = new WeakMap();
     }
 
     private static function requestStartedAt(ServerRequestInterface $request): ?float

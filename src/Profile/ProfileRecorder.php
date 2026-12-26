@@ -141,7 +141,7 @@ final class ProfileRecorder
             $this->path,
             $this->queryKeys,
             $status,
-            $this->sanitizer->text($contentType, 128),
+            $this->sanitizer->contentType($contentType),
             $bootMs,
             $appMs,
             $bootMs === null ? null : round($bootMs + $appMs, 3),

@@ -14,7 +14,9 @@ use GouveaTech\Profiler\Profiler;
 use GouveaTech\Profiler\ProfilerConfig;
 use GouveaTech\Profiler\Redaction\Sanitizer;
 use GouveaTech\Profiler\Session\SessionInspector;
+use GouveaTech\Profiler\Storage\InMemoryProfileStore;
 use GouveaTech\Profiler\View\PanelRenderer;
+use Nyholm\Psr7\Uri;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -36,6 +38,7 @@ final class RedactionTest extends ProfilerTestCase
         yield 'line comment' => ["SELECT 1 -- token=abc123\nFROM t", 'SELECT ? /* ? */ FROM t'];
         yield 'hash comment' => ["SELECT a FROM t # pass: x\n", 'SELECT a FROM t /* ? */'];
         yield 'block comment' => ['SELECT /* api_key=sk_live_x */ a FROM t', 'SELECT /* ? */ a FROM t'];
+        yield 'nested block comments' => ['SELECT /* outer /* api_key=inner-secret */ exposed=password=outer-secret */ 1', 'SELECT /* ? */ ?'];
         yield 'dollar quoted' => ['SELECT $$secret body$$, $tag$more secret$tag$', 'SELECT ?, ?'];
         yield 'identifier quotes kept' => ['SELECT "user_id" FROM "users"', 'SELECT "user_id" FROM "users"'];
         yield 'double-quoted value masked' => ['SELECT * FROM t WHERE token = "s3cr3t value!"', 'SELECT * FROM t WHERE token = ?'];
@@ -54,6 +57,53 @@ final class RedactionTest extends ProfilerTestCase
     {
         $sanitized = (new Sanitizer())->sql('SELECT ' . str_repeat('column_name, ', 2000) . 'x FROM t');
         self::assertLessThanOrEqual(Sanitizer::MAX_SQL_BYTES + 64, strlen($sanitized));
+    }
+
+    public function testOversizedSqlIsOmittedBeforeParsing(): void
+    {
+        $sanitizer = new Sanitizer();
+        self::assertSame('/* query omitted */', $sanitizer->sql('SELECT ' . str_repeat('x', Sanitizer::MAX_SQL_BYTES + 1) . " 'sql-overflow-secret'"));
+    }
+
+    public function testOversizedFreeTextAndPathsAreOmittedWithoutPartialSecrets(): void
+    {
+        $sanitizer = new Sanitizer();
+        $path = '/' . str_repeat('x', 1003) . '/a1b2c3d4e5f6g7h8i9j0';
+
+        self::assertSame('[path omitted]', $sanitizer->path($path));
+        self::assertSame('[text omitted]', $sanitizer->text(str_repeat('ordinary text ', 100) . ' bearer-overflow-secret'));
+    }
+
+    public function testQueryKeysAreExtractedWithoutMaterializingValuesAndOversizedQueriesAreOmitted(): void
+    {
+        $profiler = $this->profiler(store: new InMemoryProfileStore());
+        $request = $this->request()->withUri(new Uri('http://127.0.0.1/?page=2&sort.name=asc&filters[state]=active&token=query-secret-value'));
+        self::assertTrue($profiler->begin($request));
+        $profile = $profiler->end(200);
+        self::assertNotNull($profile);
+        self::assertSame(['page', 'sort_name', 'filters', '[REDACTED]'], $profile->queryKeys);
+
+        $oversized = $this->profiler(store: new InMemoryProfileStore());
+        $longRequest = $this->request()->withUri(new Uri('http://127.0.0.1/?' . str_repeat('page=1&', 3000)));
+        self::assertTrue($oversized->begin($longRequest));
+        $longProfile = $oversized->end(200);
+        self::assertNotNull($longProfile);
+        self::assertSame(['[query keys omitted]'], $longProfile->queryKeys);
+    }
+
+    public function testContentTypeParametersAreNotStored(): void
+    {
+        $store = new InMemoryProfileStore();
+        $profiler = $this->profiler(store: $store);
+        $response = $this->http->createResponse(200)
+            ->withHeader('Content-Type', 'application/json; password=content-type-secret-882')
+            ->withBody($this->http->createStream('{}'));
+        (new ProfilerMiddleware($profiler, $this->http))->process($this->request(), $this->handler(static fn (): ResponseInterface => $response));
+        $profile = $store->latest(1)[0] ?? null;
+
+        self::assertNotNull($profile);
+        self::assertSame('application/json', $profile->contentType);
+        self::assertStringNotContainsString('content-type-secret-882', json_encode($profile->toArray(), JSON_THROW_ON_ERROR));
     }
 
     public function testPathsQueryKeysAndFreeTextAreRedacted(): void
@@ -78,6 +128,22 @@ final class RedactionTest extends ProfilerTestCase
         self::assertSame(['active' => false, 'count' => 0, 'keys' => []], SessionInspector::fromKeys(static fn (): ?array => null)->inspect(new Sanitizer()));
         $native = SessionInspector::native()->inspect(new Sanitizer());
         self::assertFalse($native['active'], 'No native session is started by the test process.');
+    }
+
+    public function testSessionKeyEnumerationStopsAtItsResourceLimit(): void
+    {
+        $iterations = 0;
+        $source = static function () use (&$iterations): \Generator {
+            while (true) {
+                ++$iterations;
+                yield new \stdClass();
+            }
+        };
+        $info = SessionInspector::fromKeys(static fn (): \Generator => $source())->inspect(new Sanitizer());
+
+        self::assertSame(10_000, $info['count']);
+        self::assertSame(10_000, $iterations);
+        self::assertSame([], $info['keys']);
     }
 
     public function testNoSecretReachesTheStoredProfileOrThePages(): void
@@ -115,7 +181,7 @@ final class RedactionTest extends ProfilerTestCase
             self::assertStringContainsString('exception-password-444', $exception->getMessage(), 'The original exception reaches the application unchanged.');
         }
 
-        $files = self::filesIn($storage);
+        $files = self::profileFilesIn($storage);
         self::assertCount(1, $files);
         $stored = (string) file_get_contents($files[0]);
         $profile = $profiler->store()?->latest(1)[0] ?? null;

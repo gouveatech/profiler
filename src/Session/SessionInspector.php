@@ -8,14 +8,16 @@ use Closure;
 use GouveaTech\Profiler\Redaction\Sanitizer;
 
 /**
- * Reports what a session contains without reading it: whether it is active, how many keys it has and their
- * names. Values and the session id are never read. Sensitive key names (token, csrf, password, ...) and
- * token-like names are masked.
+ * Reports what a session contains without reading it: whether it is active, a bounded key count and key names.
+ * Values and the session id are never read. Sensitive key names (token, csrf, password, ...) and token-like names
+ * are masked.
  *
  * @phpstan-import-type SessionInfo from \GouveaTech\Profiler\Profile\Profile
  */
 final class SessionInspector
 {
+    private const MAX_KEY_SCAN = 10_000;
+
     /** @param Closure(): array{active: bool, keys: iterable<mixed>} $source */
     private function __construct(private readonly Closure $source)
     {
@@ -28,7 +30,11 @@ final class SessionInspector
             $active = session_status() === PHP_SESSION_ACTIVE;
             $keys = [];
             if ($active && isset($_SESSION)) {
-                $keys = array_keys($_SESSION);
+                $keys = (static function (): \Generator {
+                    foreach ($_SESSION as $key => $_ignoredValue) {
+                        yield $key;
+                    }
+                })();
             }
 
             return ['active' => $active, 'keys' => $keys];
@@ -60,6 +66,9 @@ final class SessionInspector
             ++$count;
             if ($count <= 100) {
                 $names[] = $key;
+            }
+            if ($count >= self::MAX_KEY_SCAN) {
+                break;
             }
         }
 
