@@ -9,23 +9,22 @@ patterns. Each request is saved as a redacted profile and shown on plain HTML pa
 The profiler only runs when `APP_ENV` is exactly `local` **and** the client address is allowed. In every other case
 it records nothing, writes nothing, adds no header or toolbar, and its pages behave as if they did not exist.
 
-> Current version: **0.1.0** ([release notes](docs/RELEASE-NOTES-v0.1.0.md)). Published on
-> [Packagist](https://packagist.org/packages/gouveatech/profiler) after the independent audit
-> [GT-FRAMEWORK-075](docs/mission/GT-FRAMEWORK-075-PROFILER-AUDIT.md).
+> Current version: **0.2.0 source-available release** ([release notes](docs/RELEASE-NOTES-v0.2.0.md)). The published
+> `v0.1.0` release remains under its original MIT terms.
 
 ## Requirements
 
 - PHP `>=8.1 <8.6` with `ext-json`.
-- `gouveatech/core ^0.1.0`, `gouveatech/http ^0.1.0` and `gouveatech/logging ^0.1.0`, plus the PSR-7, PSR-15 and
+- `gouveatech/core ^0.2.0`, `gouveatech/http ^0.2.0` and `gouveatech/logging ^0.2.0`, plus the PSR-7, PSR-15 and
   PSR-17 interfaces.
-- Optional: `ext-pdo` with `gouveatech/datalayer` (SQL) and `gouveatech/events` (events).
+- Optional: `ext-pdo` with `gouveatech/datalayer ^0.3.0` (SQL) and `gouveatech/events ^0.2.0` (events).
 
 No Node.js, React or other front-end build is involved.
 
 ## Installation
 
 ```bash
-composer require --dev gouveatech/profiler:^0.1
+composer require --dev gouveatech/profiler:^0.2
 ```
 
 Install it as a development dependency. Even if it reaches production, the environment gate keeps it disabled.
@@ -172,4 +171,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/THREAT-MODEL.md](docs/TH
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Starting with `v0.2.0`, this package is source-available under the MIT License,
+Commons Clause 1.0 and GouveaTech Commercial Integration and Attribution
+Addendum 1.0. The terms permit free use, modification and integration in
+commercial software and SaaS, while restricting sale of the library itself or
+a substantially equivalent derivative. Retain the included copyright,
+license and attribution notices. This combined license is not approved by the
+Open Source Initiative.
+
+The published `v0.1.0` release remains under its original MIT terms. See
+[LICENSE](LICENSE) for the complete terms for this version.

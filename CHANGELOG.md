@@ -3,6 +3,14 @@
 All notable changes to this package are documented here. The format follows Keep a Changelog and the project uses
 Semantic Versioning.
 
+## 0.2.0 — 2026-12-28
+
+### Changed
+
+- The license is now source-available under MIT + Commons Clause 1.0 + GouveaTech Commercial Integration and Attribution Addendum 1.0. The published `v0.1.0` release remains under its original MIT terms.
+- Updated the supported stable GouveaTech runtime dependencies to Core, HTTP and Logging `^0.2.0`; optional DataLayer and Events development integrations now use `^0.3.0` and `^0.2.0`.
+- Runtime APIs and behavior are unchanged.
+
 ## 0.1.0 — 2026-12-26
 
 First stable release. It contains the P1 implementation (GT-FRAMEWORK-072) and the corrections of the independent
